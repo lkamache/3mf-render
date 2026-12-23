@@ -62,8 +62,20 @@ struct XMLTag {
         if i < r.upperBound, base[i] == 45 { neg = true; i += 1 }
         var v = 0
         var any = false
-        while i < r.upperBound, base[i] >= 48, base[i] <= 57 { v = v * 10 + Int(base[i] - 48); i += 1; any = true }
-        return any ? (neg ? -v : v) : nil
+        while i < r.upperBound, base[i] >= 48, base[i] <= 57 {
+            let d = Int(base[i] - 48)
+            // Estouro: um atributo com dezenas de dígitos não pode derrubar o processo.
+            if v > (Int.max - d) / 10 { return nil }
+            v = v * 10 + d
+            i += 1
+            any = true
+        }
+        guard any else { return nil }
+        if neg {
+            // -Int.min estoura; Int.max cabe negado.
+            return -v
+        }
+        return v
     }
 
     @inline(__always)
@@ -100,8 +112,19 @@ func parseDouble(_ p: UnsafePointer<UInt8>, _ i: inout Int, _ end: Int) -> Doubl
         var eneg = false
         if i < end, p[i] == 45 { eneg = true; i += 1 } else if i < end, p[i] == 43 { i += 1 }
         var e = 0
-        while i < end, p[i] >= 48, p[i] <= 57 { e = e * 10 + Int(p[i] - 48); i += 1 }
-        mant *= pow(10, Double(eneg ? -e : e))
+        while i < end, p[i] >= 48, p[i] <= 57 {
+            let d = Int(p[i] - 48)
+            if e > (Int.max - d) / 10 {
+                // Consome o resto dos dígitos e satura: pow devolve inf/0, sem trap.
+                e = Int.max
+                while i < end, p[i] >= 48, p[i] <= 57 { i += 1 }
+                break
+            }
+            e = e * 10 + d
+            i += 1
+        }
+        let exp = min(e, 400)   // Double já vira ±inf / 0 bem antes disso
+        mant *= pow(10, Double(eneg ? -exp : exp))
     }
     return neg ? -mant : mant
 }

@@ -20,9 +20,29 @@
             <key>CFBundleTypeName</key><string>3MF Model</string>
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Default</string>
+            <key>LSItemContentTypes</key>
+            <array><string>org.3mf.model</string></array>
             <key>CFBundleTypeExtensions</key><array><string>3mf</string><string>3MF</string></array>
             <key>CFBundleTypeIconSystemGenerated</key><true/>
             <key>CFBundleTypeIconFile</key><string>AppIcon</string>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.3mf.model</string>
+            <key>UTTypeDescription</key><string>3MF Model</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.zip-archive</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>3mf</string><string>3MF</string></array>
+                <key>public.mime-type</key><string>model/3mf</string>
+            </dict>
         </dict>
     </array>
 </dict>

@@ -14,8 +14,7 @@ if args.count >= 4, args[1] == "--render" {
         let built = SceneBuilder.build(model)
         let side = args.count >= 5 ? Double(args[4]) ?? 800 : 800
         let image = SceneBuilder.snapshot(built, size: CGSize(width: side, height: side))
-        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
-              let png = rep.representation(using: .png, properties: [:]) else { exit(2) }
+        guard let png = SceneBuilder.pngData(from: image) else { exit(2) }
         try png.write(to: URL(fileURLWithPath: args[3]))
         print(String(format: "%@: plate %d de %d, %d objeto(s), %d triângulos, parse %.2fs, total %.2fs",
                      args[2], model.plate, max(1, model.plates.count), model.objectCount, model.mesh.triangleCount,
@@ -80,6 +79,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
     private let platePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private var generation = 0
     private var current: SceneBuilder.Result?
+    private var currentModel: LoadedModel?
     /// Toda leitura de arquivo acontece nesta fila serial (o loader não é thread-safe).
     private let queue = DispatchQueue(label: "3mf-loader", qos: .userInitiated)
     private var loader: ThreeMFLoader?
@@ -89,6 +89,14 @@ final class ViewerController: NSObject, NSWindowDelegate {
     private var requestedPlate = 1
     private var rightDownLocation: NSPoint?
     private var eventMonitor: Any?
+    private var bedVisible = true
+    private var orthographic = false
+    private var transparentExport = false
+    private var viewPreset: SceneBuilder.ViewPreset = .isometric
+    private let infoPanel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 280, height: 320),
+                                    styleMask: [.titled, .closable, .utilityWindow],
+                                    backing: .buffered, defer: false)
+    private let infoText = NSTextField(wrappingLabelWithString: "")
 
     override init() {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 420),
@@ -153,6 +161,23 @@ final class ViewerController: NSObject, NSWindowDelegate {
         platePopup.action = #selector(plateChosen)
         platePopup.isHidden = true
         platePopup.toolTip = "Escolher o plate (⌘[ e ⌘] alternam; clique direito pula para o próximo)"
+
+        infoPanel.title = "Informações do Plate"
+        infoPanel.isFloatingPanel = true
+        infoPanel.hidesOnDeactivate = false
+        infoPanel.isReleasedWhenClosed = false
+        infoText.translatesAutoresizingMaskIntoConstraints = false
+        infoText.font = .systemFont(ofSize: 12)
+        infoText.textColor = .labelColor
+        let infoBox = NSView(frame: infoPanel.contentView!.bounds)
+        infoBox.addSubview(infoText)
+        infoPanel.contentView = infoBox
+        NSLayoutConstraint.activate([
+            infoText.leadingAnchor.constraint(equalTo: infoBox.leadingAnchor, constant: 14),
+            infoText.trailingAnchor.constraint(equalTo: infoBox.trailingAnchor, constant: -14),
+            infoText.topAnchor.constraint(equalTo: infoBox.topAnchor, constant: 12),
+            infoText.bottomAnchor.constraint(lessThanOrEqualTo: infoBox.bottomAnchor, constant: -12),
+        ])
 
         for v in [sceneView, imageView, hint, spinner, modeSwitch, platePopup] as [NSView] { dropView.addSubview(v) }
         NSLayoutConstraint.activate([
@@ -262,10 +287,13 @@ final class ViewerController: NSObject, NSWindowDelegate {
 
     private func show(_ model: LoadedModel, _ built: SceneBuilder.Result) {
         current = built
+        currentModel = model
         plates = model.plates
         currentPlate = model.plate
         requestedPlate = model.plate
         updatePlatePopup()
+        built.setBedVisible(bedVisible)
+        built.apply(preset: viewPreset, orthographic: orthographic)
         sceneView.scene = built.scene
         sceneView.pointOfView = built.camera
         let ctrl = sceneView.defaultCameraController
@@ -274,6 +302,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
         ctrl.worldUp = SCNVector3(0, 1, 0)
         ctrl.inertiaEnabled = true
         sceneView.resetZoomLimits()
+        refreshInfoPanel()
 
         let tris = model.mesh.triangleCount
         let triText = tris >= 1_000_000 ? String(format: "%.1f mi", Double(tris) / 1e6)
@@ -296,6 +325,8 @@ final class ViewerController: NSObject, NSWindowDelegate {
 
     private func showError(_ error: Error) {
         current = nil
+        currentModel = nil
+        refreshInfoPanel()
         sceneView.isHidden = true
         imageView.isHidden = true
         modeSwitch.isHidden = true
@@ -316,32 +347,130 @@ final class ViewerController: NSObject, NSWindowDelegate {
 
     @objc func resetView(_ sender: Any?) {
         guard let built = current else { return }
+        viewPreset = .isometric
+        orthographic = false
         built.resetCamera()
         sceneView.pointOfView = built.camera
         sceneView.defaultCameraController.target = built.target
         sceneView.resetZoomLimits()
     }
 
-    @objc func saveImage(_ sender: Any?) {
+    func applyPreset(_ preset: SceneBuilder.ViewPreset) {
         guard let built = current else { return }
+        viewPreset = preset
+        built.apply(preset: preset, orthographic: orthographic)
+        sceneView.pointOfView = built.camera
+        sceneView.defaultCameraController.target = built.target
+        sceneView.resetZoomLimits()
+    }
+
+    func toggleOrthographic() {
+        orthographic.toggle()
+        applyPreset(viewPreset)
+    }
+
+    func toggleBed() {
+        bedVisible.toggle()
+        current?.setBedVisible(bedVisible)
+    }
+
+    func toggleTransparentExport() { transparentExport.toggle() }
+
+    func toggleInfoPanel() {
+        if infoPanel.isVisible { infoPanel.orderOut(nil) }
+        else {
+            refreshInfoPanel()
+            infoPanel.orderFront(nil)
+            if let screen = window.screen {
+                var f = infoPanel.frame
+                f.origin = NSPoint(x: window.frame.maxX + 8, y: window.frame.maxY - f.height)
+                if f.maxX > screen.visibleFrame.maxX { f.origin.x = window.frame.minX - f.width - 8 }
+                infoPanel.setFrame(f, display: true)
+            }
+        }
+    }
+
+    var isBedVisible: Bool { bedVisible }
+    var isOrthographic: Bool { orthographic }
+    var isTransparentExport: Bool { transparentExport }
+    var hasModel: Bool { current != nil }
+
+    private func refreshInfoPanel() {
+        guard let model = currentModel else {
+            infoText.stringValue = "Nenhum plate aberto."
+            return
+        }
+        var lines: [String] = []
+        let plateName = plates.first(where: { $0.id == model.plate })?.name ?? ""
+        lines.append(plateName.isEmpty ? "Plate \(model.plate)" : "Plate \(model.plate) – \(plateName)")
+        if let s = model.sizeMM {
+            lines.append(String(format: "Dimensões: %.1f × %.1f × %.1f mm", s.x, s.y, s.z))
+        }
+        if !model.colors.isEmpty {
+            let hex = model.colors.map { c -> String in
+                String(format: "#%02X%02X%02X", (c >> 24) & 0xFF, (c >> 16) & 0xFF, (c >> 8) & 0xFF)
+            }
+            lines.append("Cores: " + hex.joined(separator: "  "))
+        }
+        if !model.filaments.isEmpty {
+            lines.append("Filamentos:")
+            for f in model.filaments {
+                var row = "  \(f.index)"
+                if let t = f.type, !t.isEmpty { row += "  \(t)" }
+                row += String(format: "  #%02X%02X%02X", (f.color >> 24) & 0xFF, (f.color >> 16) & 0xFF, (f.color >> 8) & 0xFF)
+                if let g = f.usedGrams { row += String(format: "  %.2f g", g) }
+                lines.append(row)
+            }
+        }
+        if let slice = model.slice {
+            if let sec = slice.predictionSeconds {
+                lines.append("Tempo estimado: \(Self.formatDuration(sec))")
+            }
+            if let g = slice.weightGrams {
+                lines.append(String(format: "Peso: %.2f g", g))
+            }
+        }
+        infoText.stringValue = lines.joined(separator: "\n")
+    }
+
+    private static func formatDuration(_ seconds: Double) -> String {
+        let s = max(0, Int(seconds.rounded()))
+        let h = s / 3600, m = (s % 3600) / 60, r = s % 60
+        if h > 0 { return "\(h) h \(m) min" }
+        if m > 0 { return r == 0 ? "\(m) min" : "\(m) min \(r) s" }
+        return "\(r) s"
+    }
+
+    /// Imagem atual (render 3D ou miniatura do fatiador) para salvar ou copiar.
+    private func currentImage(side: CGFloat) -> NSImage? {
+        guard let built = current else { return nil }
+        if modeSwitch.selectedSegment == 1, let img = imageView.image { return img }
+        let cam = sceneView.pointOfView ?? built.camera
+        let r = SceneBuilder.Result(scene: built.scene, camera: cam, target: built.target,
+                                    boundsMin: built.boundsMin, boundsMax: built.boundsMax)
+        let thumb = modeSwitch.selectedSegment == 1
+        return SceneBuilder.snapshot(r, size: CGSize(width: side, height: side),
+                                     transparent: transparentExport && !thumb)
+    }
+
+    @objc func copyImage(_ sender: Any?) {
+        guard let image = currentImage(side: 1024), let png = SceneBuilder.pngData(from: image) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(png, forType: .png)
+        pb.writeObjects([image])
+    }
+
+    @objc func saveImage(_ sender: Any?) {
+        guard current != nil else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = ((window.representedURL?.deletingPathExtension().lastPathComponent) ?? "plate") + "_plate\(currentPlate).png"
         panel.beginSheetModal(for: window) { [weak self] resp in
-            guard resp == .OK, let url = panel.url, let self else { return }
-            let image: NSImage
-            if self.modeSwitch.selectedSegment == 1, let img = self.imageView.image {
-                image = img
-            } else {
-                let cam = self.sceneView.pointOfView ?? built.camera
-                let r = SceneBuilder.Result(scene: built.scene, camera: cam, target: built.target,
-                                            boundsMin: built.boundsMin, boundsMax: built.boundsMax)
-                image = SceneBuilder.snapshot(r, size: CGSize(width: 1024, height: 1024))
-            }
-            if let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
-               let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: url)
-            }
+            guard resp == .OK, let url = panel.url, let self,
+                  let image = self.currentImage(side: 1024),
+                  let png = SceneBuilder.pngData(from: image) else { return }
+            try? png.write(to: url)
         }
     }
 
@@ -389,6 +518,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func resetView(_ sender: Any?) { viewer.resetView(sender) }
+    @objc func copyImage(_ sender: Any?) { viewer.copyImage(sender) }
+    @objc func viewTop(_ sender: Any?) { viewer.applyPreset(.top) }
+    @objc func viewFront(_ sender: Any?) { viewer.applyPreset(.front) }
+    @objc func viewSide(_ sender: Any?) { viewer.applyPreset(.side) }
+    @objc func viewIsometric(_ sender: Any?) { viewer.applyPreset(.isometric) }
+    @objc func toggleOrthographic(_ sender: Any?) { viewer.toggleOrthographic() }
+    @objc func toggleBed(_ sender: Any?) { viewer.toggleBed() }
+    @objc func toggleTransparent(_ sender: Any?) { viewer.toggleTransparentExport() }
+    @objc func toggleInfo(_ sender: Any?) { viewer.toggleInfoPanel() }
 
     @objc func showAbout(_ sender: Any?) {
         // Versão, build e copyright vêm do Info.plist; os créditos mostram o desenvolvedor.
@@ -411,6 +549,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         switch item.action {
         case #selector(previousPlate(_:)): return ids.first.map { viewer.currentPlate > $0 } ?? false
         case #selector(nextPlate(_:)): return ids.last.map { viewer.currentPlate < $0 } ?? false
+        case #selector(copyImage(_:)), #selector(saveImage(_:)),
+             #selector(viewTop(_:)), #selector(viewFront(_:)), #selector(viewSide(_:)),
+             #selector(viewIsometric(_:)), #selector(toggleOrthographic(_:)),
+             #selector(toggleBed(_:)), #selector(toggleTransparent(_:)),
+             #selector(resetView(_:)), #selector(toggleInfo(_:)):
+            if item.action == #selector(toggleBed(_:)) {
+                item.state = viewer.isBedVisible ? .on : .off
+            } else if item.action == #selector(toggleOrthographic(_:)) {
+                item.state = viewer.isOrthographic ? .on : .off
+            } else if item.action == #selector(toggleTransparent(_:)) {
+                item.state = viewer.isTransparentExport ? .on : .off
+            }
+            if item.action == #selector(toggleInfo(_:)) { return true }
+            return viewer.hasModel
         default: return true
         }
     }
@@ -437,16 +589,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         fileMenu.addItem(withTitle: "Fechar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
 
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let editMenu = NSMenu(title: "Editar")
+        editMenu.addItem(withTitle: "Copiar Imagem", action: #selector(copyImage(_:)), keyEquivalent: "c")
+        editItem.submenu = editMenu
+
         let viewItem = NSMenuItem()
         main.addItem(viewItem)
         let viewMenu = NSMenu(title: "Visualizar")
         viewMenu.addItem(withTitle: "Redefinir Câmera", action: #selector(resetView(_:)), keyEquivalent: "0")
+        viewMenu.addItem(.separator())
+        addPlainShortcut(viewMenu, "Topo", #selector(viewTop(_:)), "1")
+        addPlainShortcut(viewMenu, "Frente", #selector(viewFront(_:)), "2")
+        addPlainShortcut(viewMenu, "Lateral", #selector(viewSide(_:)), "3")
+        addPlainShortcut(viewMenu, "Isométrica", #selector(viewIsometric(_:)), "4")
+        addPlainShortcut(viewMenu, "Câmera Ortográfica", #selector(toggleOrthographic(_:)), "5")
+        viewMenu.addItem(.separator())
+        let bedItem = viewMenu.addItem(withTitle: "Mostrar Mesa", action: #selector(toggleBed(_:)), keyEquivalent: "m")
+        bedItem.keyEquivalentModifierMask = [.command, .shift]
+        let transItem = viewMenu.addItem(withTitle: "Fundo Transparente", action: #selector(toggleTransparent(_:)), keyEquivalent: "t")
+        transItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(withTitle: "Informações do Plate", action: #selector(toggleInfo(_:)), keyEquivalent: "i")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Plate Anterior", action: #selector(previousPlate(_:)), keyEquivalent: "[")
         viewMenu.addItem(withTitle: "Próximo Plate", action: #selector(nextPlate(_:)), keyEquivalent: "]")
         viewItem.submenu = viewMenu
 
         NSApp.mainMenu = main
+    }
+
+    private func addPlainShortcut(_ menu: NSMenu, _ title: String, _ action: Selector, _ key: String) {
+        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = []
     }
 }
 

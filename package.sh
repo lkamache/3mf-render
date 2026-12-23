@@ -101,6 +101,20 @@ ditto "build/$APP_NAME.app" "$APP"
 
 # --- Assinatura do app
 step "Assinando o app"
+# A extensão Quick Look precisa ser assinada antes do app, com sandbox.
+sign_appex() {  # $1 = caminho do .appex
+    if [[ $DEVELOPER_ID == 1 ]]; then
+        codesign --force --options runtime --timestamp \
+            --entitlements QuickLook/Preview.entitlements --sign "$SIGN_IDENTITY" "$1"
+    else
+        codesign --force --entitlements QuickLook/Preview.entitlements --sign - "$1"
+    fi
+}
+if [[ -d "$APP/Contents/PlugIns" ]]; then
+    for appex in "$APP/Contents/PlugIns"/*.appex; do
+        [[ -d "$appex" ]] && sign_appex "$appex"
+    done
+fi
 if [[ $DEVELOPER_ID == 1 ]]; then
     # Hardened runtime + timestamp: obrigatórios para a notarização. O app não precisa de entitlements.
     codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"

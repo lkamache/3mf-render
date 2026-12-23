@@ -5,6 +5,13 @@ import simd
 /// Constrói a cena SceneKit a partir do modelo carregado.
 /// Coordenadas: 3MF usa Z para cima; SceneKit usa Y para cima → (x, y, z) ↦ (x, z, -y).
 enum SceneBuilder {
+    enum ViewPreset {
+        case isometric, top, front, side
+    }
+
+    static let bedNodeName = "bed"
+    static let gridNodeName = "bedGrid"
+
     struct Result {
         let scene: SCNScene
         let camera: SCNNode
@@ -12,8 +19,21 @@ enum SceneBuilder {
         let boundsMin: SIMD3<Float>
         let boundsMax: SIMD3<Float>
 
-        /// Volta a câmera para o enquadramento inicial.
-        func resetCamera() { SceneBuilder.frame(camera: camera, min: boundsMin, max: boundsMax) }
+        /// Volta a câmera para o enquadramento inicial (isométrica, perspectiva).
+        func resetCamera() {
+            camera.camera?.usesOrthographicProjection = false
+            SceneBuilder.frame(camera: camera, min: boundsMin, max: boundsMax, preset: .isometric)
+        }
+
+        func apply(preset: ViewPreset, orthographic: Bool) {
+            camera.camera?.usesOrthographicProjection = orthographic
+            SceneBuilder.frame(camera: camera, min: boundsMin, max: boundsMax, preset: preset)
+        }
+
+        func setBedVisible(_ visible: Bool) {
+            scene.rootNode.childNode(withName: SceneBuilder.bedNodeName, recursively: true)?.isHidden = !visible
+            scene.rootNode.childNode(withName: SceneBuilder.gridNodeName, recursively: true)?.isHidden = !visible
+        }
     }
 
     /// Normal por face calculada no fragment shader: sombreamento facetado (como nos fatiadores)
@@ -99,23 +119,43 @@ enum SceneBuilder {
         return Result(scene: scene, camera: cam, target: target, boundsMin: lo, boundsMax: hi)
     }
 
+    /// Direção da câmera (do alvo para a câmera) e vetor "cima" de cada vista pronta.
+    /// Cena: X = X(3MF), Y = Z(3MF), Z = −Y(3MF). Frente = olhar a partir de −Y do 3MF.
+    static func axes(for preset: ViewPreset) -> (dir: SIMD3<Float>, up: SIMD3<Float>) {
+        switch preset {
+        case .isometric: return (simd_normalize(SIMD3<Float>(-1, 1.1, 1)), SIMD3(0, 1, 0))
+        case .top:       return (SIMD3(0, 1, 0), SIMD3(0, 0, -1))
+        case .front:     return (SIMD3(0, 0, 1), SIMD3(0, 1, 0))
+        case .side:      return (SIMD3(1, 0, 0), SIMD3(0, 1, 0))
+        }
+    }
+
     /// Enquadra o modelo visto da frente-esquerda e de cima (mesmo ângulo das miniaturas do Bambu Studio),
     /// afastando a câmera só o necessário para que os 8 cantos da caixa delimitadora caibam na imagem.
-    static func frame(camera cam: SCNNode, min lo: SIMD3<Float>, max hi: SIMD3<Float>) {
+    static func frame(camera cam: SCNNode, min lo: SIMD3<Float>, max hi: SIMD3<Float>,
+                      preset: ViewPreset = .isometric) {
         let center = (lo + hi) * 0.5
-        let dir = simd_normalize(SIMD3<Float>(-1, 1.1, 1))           // da câmera para fora do alvo
-        let right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), dir))
+        let axes = axes(for: preset)
+        let dir = simd_normalize(axes.dir)
+        var worldUp = axes.up
+        if abs(simd_dot(dir, worldUp)) > 0.99 { worldUp = SIMD3(0, 0, -1) }
+        let right = simd_normalize(simd_cross(worldUp, dir))
         let up = simd_cross(dir, right)
         let t = tan(Float(cam.camera?.fieldOfView ?? 30) * .pi / 360)  // campo vertical; imagem quadrada
         var dist: Float = 1
+        var halfH: Float = 1
         for i in 0..<8 {
             let c = SIMD3<Float>(i & 1 == 0 ? lo.x : hi.x, i & 2 == 0 ? lo.y : hi.y, i & 4 == 0 ? lo.z : hi.z)
             let p = c - center
             let depthOffset = simd_dot(p, dir)
             dist = max(dist, abs(simd_dot(p, right)) / t + depthOffset, abs(simd_dot(p, up)) / t + depthOffset)
+            halfH = max(halfH, abs(simd_dot(p, up)), abs(simd_dot(p, right)))
         }
         cam.simdPosition = center + dir * dist * 1.12
-        cam.simdLook(at: center, up: SIMD3(0, 1, 0), localFront: SIMD3(0, 0, -1))
+        cam.simdLook(at: center, up: worldUp, localFront: SIMD3(0, 0, -1))
+        if cam.camera?.usesOrthographicProjection == true {
+            cam.camera?.orthographicScale = Double(halfH * 1.2)
+        }
     }
 
     private static func material(for rgba: RGBA) -> SCNMaterial {
@@ -156,6 +196,7 @@ enum SceneBuilder {
         mat.diffuse.contents = NSColor(srgbRed: 0.33, green: 0.34, blue: 0.37, alpha: 1)
         box.materials = [mat]
         let plate = SCNNode(geometry: box)
+        plate.name = bedNodeName
         plate.simdPosition = SIMD3(cx, -thickness / 2 - 0.02, -cy)
         root.addChildNode(plate)
 
@@ -181,7 +222,9 @@ enum SceneBuilder {
         gm.lightingModel = .constant
         gm.diffuse.contents = NSColor(white: 0.52, alpha: 1)
         grid.materials = [gm]
-        root.addChildNode(SCNNode(geometry: grid))
+        let gridNode = SCNNode(geometry: grid)
+        gridNode.name = gridNodeName
+        root.addChildNode(gridNode)
     }
 
     private static func backgroundImage() -> NSImage {
@@ -196,10 +239,19 @@ enum SceneBuilder {
     }
 
     /// Renderiza a cena fora da tela (usado pelo modo de linha de comando).
-    static func snapshot(_ result: Result, size: CGSize) -> NSImage {
+    static func snapshot(_ result: Result, size: CGSize, transparent: Bool = false) -> NSImage {
+        let previous = result.scene.background.contents
+        if transparent { result.scene.background.contents = NSColor.clear }
         let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
         renderer.scene = result.scene
         renderer.pointOfView = result.camera
-        return renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
+        let image = renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
+        result.scene.background.contents = previous
+        return image
+    }
+
+    static func pngData(from image: NSImage) -> Data? {
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
     }
 }
