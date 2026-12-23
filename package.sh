@@ -22,6 +22,7 @@ APP_NAME="3MF Render"
 NEW_VERSION=${1:-}
 PACKAGED=0
 PLIST_BACKUP=""
+QL_PLIST_BACKUP=""
 STAGE=""
 DIST="dist"
 APP="$DIST/$APP_NAME.app"
@@ -36,19 +37,20 @@ cleanup() {
         # Se o empacotamento falhar, a versão volta ao que era: não fica "gasta" uma versão sem DMG.
         if [[ $PACKAGED != 1 ]]; then
             cp "$PLIST_BACKUP" Info.plist
+            [[ -n "$QL_PLIST_BACKUP" ]] && cp "$QL_PLIST_BACKUP" QuickLook/Info.plist
             echo "Info.plist restaurado: versão não alterada." >&2
         fi
-        rm -f "$PLIST_BACKUP"
+        rm -f "$PLIST_BACKUP" "$QL_PLIST_BACKUP"
     fi
 }
 trap cleanup EXIT
 
 # Troca o valor de uma chave <string> do Info.plist sem reformatar o arquivo
 # (plutil -replace reescreve tudo, ordenando as chaves e mudando a indentação).
-set_plist_string() {  # $1 = chave, $2 = valor
-    sed -i '' -E "s|(<key>$1</key>[[:space:]]*<string>)[^<]*(</string>)|\\1$2\\2|" Info.plist
-    if [[ "$(plutil -extract "$1" raw Info.plist)" != "$2" ]]; then
-        plutil -replace "$1" -string "$2" Info.plist   # formato inesperado: cai no plutil
+set_plist_string() {  # $1 = arquivo, $2 = chave, $3 = valor
+    sed -i '' -E "s|(<key>$2</key>[[:space:]]*<string>)[^<]*(</string>)|\\1$3\\2|" "$1"
+    if [[ "$(plutil -extract "$2" raw "$1")" != "$3" ]]; then
+        plutil -replace "$2" -string "$3" "$1"   # formato inesperado: cai no plutil
     fi
 }
 
@@ -64,9 +66,13 @@ if [[ -n "$NEW_VERSION" ]]; then
         || fail "a versão $NEW_VERSION é menor que a atual ($CUR_VERSION)."
     [[ "$CUR_BUILD" =~ '^[0-9]+$' ]] || fail "CFBundleVersion atual ('$CUR_BUILD') não é um número inteiro."
     PLIST_BACKUP=$(mktemp)
+    QL_PLIST_BACKUP=$(mktemp)
     cp Info.plist "$PLIST_BACKUP"
-    set_plist_string CFBundleShortVersionString "$NEW_VERSION"
-    set_plist_string CFBundleVersion "$((CUR_BUILD + 1))"
+    cp QuickLook/Info.plist "$QL_PLIST_BACKUP"
+    set_plist_string Info.plist CFBundleShortVersionString "$NEW_VERSION"
+    set_plist_string Info.plist CFBundleVersion "$((CUR_BUILD + 1))"
+    set_plist_string QuickLook/Info.plist CFBundleShortVersionString "$NEW_VERSION"
+    set_plist_string QuickLook/Info.plist CFBundleVersion "$((CUR_BUILD + 1))"
 fi
 VERSION=$(plutil -extract CFBundleShortVersionString raw Info.plist)
 BUILD=$(plutil -extract CFBundleVersion raw Info.plist)

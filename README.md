@@ -4,7 +4,7 @@ App para macOS: uma janela pequena onde você arrasta um arquivo `.3mf` e vê o 
 
 Desenvolvido por **Leonardo Kamache**.
 
-**Versão atual: 1.3** (build 5) — [baixar o DMG](https://github.com/lkamache/3mf-render/releases/latest) (macOS 13+, Apple Silicon).
+**Versão atual: 1.3.1** (build 6) — [baixar o DMG](https://github.com/lkamache/3mf-render/releases/latest) (macOS 13+, Apple Silicon).
 
 ## Compilar
 
