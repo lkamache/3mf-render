@@ -20,7 +20,19 @@
             <true/>
             <key>QLSupportedContentTypes</key>
             <array>
+                <!-- Quick Look matches the file's exact UTI, not the .3mf extension.
+                     Other apps register their own identifiers for the same files. -->
                 <string>org.3mf.model</string>
+                <string>com.bambulab.3mf</string>
+                <string>com.orcaslicer.3mf</string>
+                <string>org.3mf.3mf</string>
+                <string>io.3mf.3mf</string>
+                <string>public.3mf</string>
+                <string>org.3mfconsortium.3mf</string>
+                <string>com.prusaslicer.3mf</string>
+                <string>com.prusa3d.slic3r.3mf</string>
+                <string>com.shapr3d.3d-manufacturing.3mf</string>
+                <string>fi.nocodo.mitcad.3mf</string>
             </array>
         </dict>
         <key>NSExtensionPointIdentifier</key>
