@@ -11,6 +11,11 @@ final class ZoomSceneView: SCNView {
     /// Ajusta os limites a partir da distância do enquadramento inicial.
     func resetZoomLimits() {
         guard let cam = pointOfView else { return }
+        if cam.camera?.usesOrthographicProjection == true {
+            let s = Float(cam.camera?.orthographicScale ?? 10)
+            zoomLimits = max(0.5, s * 0.05)...max(1, s * 20)
+            return
+        }
         let d = simd_length(cam.simdWorldPosition - SIMD3<Float>(defaultCameraController.target))
         zoomLimits = max(0.5, d * 0.02)...max(1, d * 8)
     }
@@ -37,6 +42,14 @@ final class ZoomSceneView: SCNView {
         let eye = cam.simdWorldPosition
         let dist = simd_length(target - eye)
         guard dist > 0 else { return }
+
+        if cam.camera?.usesOrthographicProjection == true {
+            let scale = Float(cam.camera?.orthographicScale ?? 1)
+            let newScale = min(max(scale * factor, zoomLimits.lowerBound), zoomLimits.upperBound)
+            guard abs(newScale - scale) > 1e-5 else { return }
+            cam.camera?.orthographicScale = Double(newScale)
+            return
+        }
 
         // Mantém a distância dentro dos limites.
         let newDist = min(max(dist * factor, zoomLimits.lowerBound), zoomLimits.upperBound)

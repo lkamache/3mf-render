@@ -21,6 +21,22 @@ struct PlateInfo {
     let name: String               // nome dado no fatiador (pode ser vazio)
 }
 
+/// Filamento citado no projeto ou no resultado do fatiamento.
+struct FilamentInfo {
+    var index: Int                 // 1, 2, 3… (slot / extrusora)
+    var type: String?              // PLA, PETG…
+    var color: RGBA
+    var usedGrams: Double?
+    var usedMeters: Double?
+}
+
+/// Dados de Metadata/slice_info.config para um plate já fatiado.
+struct PlateSliceInfo {
+    var predictionSeconds: Double?
+    var weightGrams: Double?
+    var filaments: [FilamentInfo]
+}
+
 struct LoadedModel {
     var mesh: SceneMesh
     var bed: CGRect?               // área de impressão do plate exibido (mm, coordenadas do mundo)
@@ -29,6 +45,10 @@ struct LoadedModel {
     var application: String?
     var plate: Int                 // plate exibido
     var plates: [PlateInfo]        // todos os plates do arquivo (vazio = sem informação de plates)
+    var sizeMM: SIMD3<Float>?      // dimensões da caixa do modelo (X × Y × Z, mm)
+    var colors: [RGBA]             // cores presentes na malha deste plate
+    var filaments: [FilamentInfo]  // filamentos do projeto / do plate
+    var slice: PlateSliceInfo?     // tempo e peso, só se o arquivo já foi fatiado
 }
 
 enum ThreeMFError: LocalizedError {
@@ -95,8 +115,10 @@ final class ThreeMFLoader {
     private let zip: ZipArchive
     private var files: [String: ModelFile] = [:]
     private var filamentColors: [RGBA] = []
+    private var filamentTypes: [String] = []
     private var slicerObjects: [Int: SlicerObjectInfo] = [:]
     private var plates: [(info: PlateInfo, instances: Set<PlateKey>, thumbnail: String?)] = []
+    private var sliceByPlate: [Int: PlateSliceInfo] = [:]
     private var bed: CGRect?
     private var rootPath = ""
     private var prepared = false
@@ -119,6 +141,7 @@ final class ThreeMFLoader {
         files[rootPath] = parseModel(rootData, path: rootPath)
         loadFilamentColors()
         try loadSlicerConfig()
+        loadSliceInfo()
         bed = loadBed()
         prepared = true
     }
@@ -163,9 +186,30 @@ final class ThreeMFLoader {
             let o = Self.plateOrigin(index: i, count: plates.count, bedSize: b.size)
             plateBed = b.offsetBy(dx: o.x, dy: o.y)
         }
+        let bounds = mesh.bounds
+        let size: SIMD3<Float>? = bounds.map { $0.max - $0.min }
+        let colors = mesh.groups.keys.sorted()
+        let slice = sliceByPlate[plateId]
+        let filaments = filamentsForPlate(slice: slice, colors: colors)
         return LoadedModel(mesh: mesh, bed: plateBed, plateThumbnail: thumb ?? nil,
                            objectCount: selected, application: root.application,
-                           plate: plateId, plates: plates.map(\.info))
+                           plate: plateId, plates: plates.map(\.info),
+                           sizeMM: size, colors: colors, filaments: filaments, slice: slice)
+    }
+
+    /// Filamentos do plate: prefere o resultado do fatiamento; senão, a paleta do projeto.
+    private func filamentsForPlate(slice: PlateSliceInfo?, colors: [RGBA]) -> [FilamentInfo] {
+        if let slice, !slice.filaments.isEmpty { return slice.filaments }
+        if !filamentColors.isEmpty {
+            return filamentColors.enumerated().map { i, c in
+                FilamentInfo(index: i + 1,
+                             type: i < filamentTypes.count ? filamentTypes[i] : nil,
+                             color: c, usedGrams: nil, usedMeters: nil)
+            }
+        }
+        return colors.enumerated().map { i, c in
+            FilamentInfo(index: i + 1, type: nil, color: c, usedGrams: nil, usedMeters: nil)
+        }
     }
 
     /// Posição do plate na cena do Bambu Studio/OrcaSlicer (PartPlateList::compute_origin):
@@ -417,6 +461,9 @@ final class ThreeMFLoader {
             if let arr = json["filament_colour"] as? [String] {
                 filamentColors = arr.map { parseColor($0) ?? Self.defaultColor }
             }
+            if let arr = json["filament_type"] as? [String] {
+                filamentTypes = arr
+            }
             return
         }
         if let data = try? zip.read("Metadata/Slic3r_PE.config") {
@@ -426,6 +473,53 @@ final class ThreeMFLoader {
             let n = max(ext.count, fil.count)
             filamentColors = (0..<n).map { i in
                 (i < ext.count ? ext[i] : nil) ?? (i < fil.count ? fil[i] : nil) ?? Self.defaultColor
+            }
+            if let types = iniValue(text, "filament_type") {
+                filamentTypes = types.split(separator: ";").map { String($0) }
+            }
+        }
+    }
+
+    /// Lê Metadata/slice_info.config (Bambu Studio / OrcaSlicer).
+    /// Formato verificado no exportador do Bambu Studio: por plate,
+    /// `prediction` (segundos), `weight` (gramas) e `<filament id type color used_m used_g>`.
+    /// Arquivos ainda não fatiados trazem só o cabeçalho — aí este dicionário fica vazio.
+    private func loadSliceInfo() {
+        guard let data = try? zip.read("Metadata/slice_info.config") else { return }
+        var plateIndex: Int?
+        var prediction: Double?
+        var weight: Double?
+        var filaments: [FilamentInfo] = []
+        var inPlate = false
+
+        scanXML(data) { tag in
+            if tag.isClosing {
+                if tag.nameIs("plate") {
+                    if let id = plateIndex {
+                        sliceByPlate[id] = PlateSliceInfo(predictionSeconds: prediction,
+                                                          weightGrams: weight, filaments: filaments)
+                    }
+                    inPlate = false
+                }
+                return
+            }
+            if tag.nameIs("plate") {
+                inPlate = true
+                plateIndex = nil
+                prediction = nil
+                weight = nil
+                filaments = []
+            } else if inPlate, tag.nameIs("metadata") {
+                let key = tag.string("key"), value = tag.string("value")
+                if key == "index" { plateIndex = value.flatMap(Int.init) }
+                if key == "prediction" { prediction = value.flatMap(Double.init) }
+                if key == "weight" { weight = value.flatMap(Double.init) }
+            } else if inPlate, tag.nameIs("filament") {
+                let id = tag.int("id") ?? (filaments.count + 1)
+                let color = parseColor(tag.string("color")) ?? Self.defaultColor
+                filaments.append(FilamentInfo(index: id, type: tag.string("type"), color: color,
+                                              usedGrams: tag.float("used_g"),
+                                              usedMeters: tag.float("used_m")))
             }
         }
     }
