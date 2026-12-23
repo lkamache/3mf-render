@@ -4,7 +4,7 @@ App para macOS: uma janela pequena onde você arrasta um arquivo `.3mf` e vê o 
 
 Desenvolvido por **Leonardo Kamache**.
 
-**Versão atual: 1.3.1** (build 6) — [baixar o DMG](https://github.com/lkamache/3mf-render/releases/latest) (macOS 13+, Apple Silicon).
+**Versão atual: 1.4** (build 7) — [baixar o DMG](https://github.com/lkamache/3mf-render/releases/latest) (macOS 13+, Apple Silicon).
 
 ## Compilar
 
@@ -33,8 +33,8 @@ O `build.sh` também compila a extensão de Quick Look e a coloca em `Contents/P
 ## Usar
 
 - Arraste um `.3mf` para a janela (ou ⌘O, ou "Abrir com" no Finder).
-- Arraste com o mouse para girar. Scroll do mouse (ou dois dedos/pinça no trackpad) faz zoom na direção do cursor — rolar para baixo aproxima, para cima afasta. ⌘0 redefine a câmera.
-- Arquivos com vários plates: menu no canto inferior esquerdo, ⌘[ e ⌘] para o plate anterior/próximo, ou clique com o botão direito para pular para o próximo (depois do último, volta ao primeiro).
+- Arraste com o botão esquerdo para girar. Arraste com o botão direito ou com o botão do meio (clique da roda) para deslocar a câmera: o modelo acompanha o cursor, e a velocidade acompanha o zoom. Scroll do mouse (ou dois dedos/pinça no trackpad) faz zoom na direção do cursor — rolar para baixo aproxima, para cima afasta. ⌘0 redefine a câmera.
+- Arquivos com vários plates: menu no canto inferior esquerdo, ⌘[ e ⌘] para o plate anterior/próximo, ou clique com o botão direito (sem arrastar) para pular para o próximo (depois do último, volta ao primeiro). Arrastar com o botão direito desloca a câmera e não troca o plate.
 - "3D / Fatiador": alterna entre o render próprio e a imagem do plate 1 salva pelo Bambu Studio (quando existir).
 - ⌘S salva a imagem em PNG. ⌘C copia o render para a área de transferência.
 - 1 topo, 2 frente, 3 lateral, 4 isométrica. 5 alterna câmera em perspectiva e ortográfica.
