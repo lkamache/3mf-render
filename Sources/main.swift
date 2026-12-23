@@ -160,7 +160,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
         platePopup.target = self
         platePopup.action = #selector(plateChosen)
         platePopup.isHidden = true
-        platePopup.toolTip = "Escolher o plate (⌘[ e ⌘] alternam; clique direito pula para o próximo)"
+        platePopup.toolTip = "Escolher o plate (⌘[ e ⌘] alternam; clique direito sem arrastar pula para o próximo)"
 
         infoPanel.title = "Informações do Plate"
         infoPanel.isFloatingPanel = true
